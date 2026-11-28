@@ -51,7 +51,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Evaluate detector scores of a replayed dataset")
     parser.add_argument("file", help="scenario file name, e.g. scenario_01_500.jsonl")
     parser.add_argument("--threshold", type=float, default=0.5, help="B1 decision threshold")
-    parser.add_argument("--db", default=(f"host=localhost port=5432 dbname=analytics_db "
+    parser.add_argument("--db", default=(f"host={env.get('DB_HOST', 'localhost')} port=5432 dbname=analytics_db "
                                          f"user=analytics_svc password={env.get('SERVICE_DB_PASSWORD', '')}"))
     args = parser.parse_args()
 
