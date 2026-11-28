@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import sys
 from pathlib import Path
 
 from sklearn.metrics import f1_score, roc_auc_score
@@ -45,7 +46,20 @@ def b3_scores(champion_table, candidate_table, holdout):
     return tuple(scores)
 
 
+SKIPPED = 75   # same code as retrain_all.SKIPPED
+
+
 def main():
+    try:
+        return compare()
+    except ValueError as exc:
+        # No fair comparison is possible (no champion yet, missing provenance, or a holdout that was
+        # already used): keep the candidate, keep the champion, and report "skipped" rather than "failed".
+        print(json.dumps({"status": "skipped", "reason": str(exc)}), flush=True)
+        return SKIPPED
+
+
+def compare():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model", choices=["b2", "b3-A", "b3-B"])
     parser.add_argument("--models-dir", type=Path, required=True)
@@ -101,7 +115,8 @@ def main():
                 store.announce(folder, report, table, os.environ.get("KAFKA_BOOTSTRAP", "localhost:29092"), agent)
         report["saved_to"] = str(folder)
     print(json.dumps(report))
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
