@@ -70,8 +70,11 @@ def announce(folder: Path, metrics: dict, table: dict, bootstrap: str, agent: st
         from confluent_kafka import Producer
         producer = Producer({"bootstrap.servers": bootstrap})
     event = announce_event(folder, metrics, table, agent)
-    producer.produce(topic, key=message_key(agent), value=json.dumps(event))
-    producer.flush(10)
+    delivery = []
+    producer.produce(topic, key=message_key(agent), value=json.dumps(event),
+                     on_delivery=lambda error, _: delivery.append(error))
+    if producer.flush(10) or delivery != [None]:
+        raise RuntimeError("Kafka did not acknowledge the Markov model update")
 
 
 def load(folder: Path) -> dict:

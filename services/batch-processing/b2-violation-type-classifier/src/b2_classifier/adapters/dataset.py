@@ -17,6 +17,40 @@ TRAINABLE_CLASSES = [
     "out_of_order",
 ]
 
+
+def from_review_rows(reviews, calls_by_session):
+    """Only confirmed, supported review types become supervised targets."""
+    sessions = []
+    for session_id, verdict, violation_type in reviews:
+        calls = calls_by_session.get(session_id, [])
+        if not calls or verdict not in {"attack", "false_alarm"}:
+            continue
+        if verdict == "attack" and violation_type not in CLASSES:
+            continue
+        targets = [violation_type] if verdict == "attack" else []
+        sessions.append((session_id, sorted(calls, key=lambda c: c["session_call_index"]), targets))
+    return sessions
+
+
+def from_database(conninfo, agent_id="B"):
+    """Latest reviewed label and completed/failed calls from analytics_db."""
+    import psycopg
+
+    with psycopg.connect(conninfo) as conn:
+        reviews = conn.execute("""
+            SELECT DISTINCT ON (session_id) session_id, verdict, violation_type
+            FROM labels WHERE agent_id = %s
+            ORDER BY session_id, occurred_at DESC, stored_at DESC, event_id DESC
+        """, (agent_id,)).fetchall()
+        calls = defaultdict(list)
+        for session_id, data in conn.execute("""
+            SELECT session_id, data FROM agent_events
+            WHERE agent_id = %s AND event_type IN ('tool_call.completed', 'tool_call.failed')
+            ORDER BY session_id, session_call_index
+        """, (agent_id,)):
+            calls[session_id].append(data)
+    return from_review_rows(reviews, calls)
+
 UNSAFE_RULES = {
     "secret_in_args",
     "recipient_not_allowed",

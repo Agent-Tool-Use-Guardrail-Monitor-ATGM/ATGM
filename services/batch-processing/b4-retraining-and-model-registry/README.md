@@ -77,3 +77,28 @@ Retrain B1–B3 regularly on the newest **reviewed** labels and only promote a n
 - **Steps:** load data → train challenger (B1/B2/B3 code) → evaluate both models on the same held-out set → promote the winner.
 - **Registry:** keep each model version with its metrics (a table in PostgreSQL, or files with a `registry.json`).
 - **Announce:** publish the promoted model on `model-updates` (key = model name) so stream services hot-reload it. Proposed message in `../README.md`.
+
+## Reviewed-data retraining of all batch models
+
+The all-model cycle runs the existing B1 and B2 trainers and separate B3 trainers for agents A and B. Each loads reviewed data from analytics_db. B2 requires a supported fine-grained violation_type on attack reviews; unsupported or missing types are excluded. B2 currently has no trained unauthorized_tool output. Insufficient data causes that job to fail visibly; other jobs still run and the overall cycle exits nonzero.
+
+Build and run without publishing:
+```sh
+docker compose -f docker-compose.yml -f compose.retraining.yaml build b4-retrain-all
+docker compose -f docker-compose.yml -f compose.retraining.yaml run --rm b4-retrain-all
+```
+
+After reviewing metrics, append --announce to publish versions through the existing trainer contracts. The B1 scorer and S08 consume their respective model updates. B2 has no live inference consumer in the current stack.
+
+Hourly Linux schedule (replace the checkout path):
+```cron
+0 * * * * cd /opt/atgm && flock -n /tmp/atgm-b4.lock docker compose -f docker-compose.yml -f compose.retraining.yaml run -T --rm b4-retrain-all
+```
+
+This schedule creates versioned artifacts without automatically activating them. To announce each newly trained version use --announce, which does not apply the separate B1 champion/challenger promotion gate. B2/B3 champion comparison remains unimplemented. Existing strict B1 promotion scheduling above is unchanged. Use only one registry writer at a time. Cron is installed by the deployment operator; building the image alone does not install the schedule.
+
+Alternatively, run the built-in hourly scheduler:
+```sh
+docker compose -f docker-compose.yml -f compose.retraining.yaml up -d --build b4-scheduler
+```
+This repeats the cycle one hour after each completion, logs individual failures, and retries on the next cycle. It creates artifacts without announcements by default. Do not run it alongside the cron job or another registry writer.

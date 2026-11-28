@@ -21,6 +21,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description="B2: multilabel violation-type classifier"
     )
+    parser.add_argument("--source", choices=["dataset", "db"], default="dataset")
     parser.add_argument(
         "--model",
         choices=["random_forest", "logistic_regression"],
@@ -47,10 +48,12 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    sessions = dataset.from_files(
-        Path(args.dataset_dir),
-        args.scenario_file,
-    )
+    if args.source == "db":
+        if not env("ANALYTICS_DB"):
+            parser.error("ANALYTICS_DB is required with --source db")
+        sessions = dataset.from_database(env("ANALYTICS_DB"))
+    else:
+        sessions = dataset.from_files(Path(args.dataset_dir), args.scenario_file)
 
     features = [
         session_features(calls)
@@ -73,6 +76,7 @@ def main() -> None:
         **result.metrics,
         "dataset": args.scenario_file,
         "agent": "B",
+        "training_source": args.source,
     }
 
     folder = model_store.save(
