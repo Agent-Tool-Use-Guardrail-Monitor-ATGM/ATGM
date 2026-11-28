@@ -13,21 +13,477 @@
     "from": "now-6h",
     "to": "now"
   },
+  "templating": {
+    "list": [
+      {
+        "name": "agent",
+        "label": "Agent",
+        "type": "custom",
+        "query": "A,B",
+        "multi": true,
+        "includeAll": true,
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "options": [
+          {
+            "selected": true,
+            "text": "All",
+            "value": "$__all"
+          },
+          {
+            "selected": false,
+            "text": "A",
+            "value": "A"
+          },
+          {
+            "selected": false,
+            "text": "B",
+            "value": "B"
+          }
+        ]
+      }
+    ]
+  },
   "panels": [
     {
+      "id": 1,
       "type": "text",
       "title": "",
       "gridPos": {
         "x": 0,
         "y": 0,
         "w": 24,
-        "h": 6
+        "h": 3
       },
       "options": {
         "mode": "markdown",
-        "content": "**Placeholder for S08 Markov order check** (owner: Agnes).\n\nAdd panels in Grafana (*Edit → Add visualization*, data source *ATGM (PostgreSQL)*), then *Share → Export → Save to file* and replace this file (`services/visualization/dashboards/stream/s08-markov-order-check.json`). Keep the `uid` `atgm-s08-markov-order-check`.\n\nTables: `agent_events`, `scores`, `alarms`, `labels`, `other_events` (see services/storage-sink/README.md)."
+        "content": "**S08 Markov order check** (owner: Agnes) scores every tool call against the agent's learned B3 Markov model of normal tool order. `markov_order` = call-level `out_of_order` alert, published the moment a transition is too improbable (score = −ln p, in nats). `markov` = one session score at `session.ended` (Agent B `joint`, Agent A `seq`). Thresholds are calibrated by B3 on held-out normal sessions (≈1% of normal Agent B sessions, ≈5% of Agent A). Agent A call alerts are not published by default (`MARKOV_CALL_ALERTS_A=false`). Threshold lines show the newest B3 model per agent (`model.trained` in `other_events`); transitions are rebuilt from `agent_events`."
+      }
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Call-level out_of_order alerts: surprise vs threshold",
+      "description": "One point per alerting call: −ln p of its transition from the last K calls (query A, scores). Dashed line: −call_threshold of the newest B3 model per agent (query B, model-updates messages in other_events; K = 1 for A, 2 for B). Points far above the line are strong evidence; a cluster in time is an attack wave or a changed workflow.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "atgm-postgres"
       },
-      "id": 1
+      "gridPos": {
+        "x": 0,
+        "y": 3,
+        "w": 12,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "atgm-postgres"
+          },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "time_series",
+          "rawSql": "SELECT occurred_at AS time, 'Agent ' || agent_id || ' alert' AS metric, score AS value\nFROM scores\nWHERE detector = 'markov_order' AND agent_id IN ($agent) AND $__timeFilter(occurred_at)\nORDER BY 1"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "atgm-postgres"
+          },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "time_series",
+          "rawSql": "WITH latest AS (\n  SELECT DISTINCT ON (coalesce(data->>'agent', 'B'))\n         coalesce(data->>'agent', 'B') AS agent,\n         data->'transition_table'->'calibration'->'call_threshold' AS thr\n  FROM other_events\n  WHERE event_type = 'model.trained' AND data->>'model' = 'b3-markov-chain'\n  ORDER BY coalesce(data->>'agent', 'B'), occurred_at DESC)\nSELECT x.t AS time, 'Agent ' || agent || ' threshold' AS metric,\n       -(thr->>(CASE agent WHEN 'A' THEN '1' ELSE '2' END))::float AS value\nFROM latest, (VALUES ($__timeFrom()), ($__timeTo())) AS x(t)\nWHERE agent IN ($agent)\nORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "points",
+            "pointSize": 5,
+            "axisLabel": "−ln p (nats)",
+            "spanNulls": false,
+            "fillOpacity": 0
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Agent A alert"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Agent B alert"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FF9830"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Agent A threshold"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "line"
+              },
+              {
+                "id": "custom.showPoints",
+                "value": "never"
+              },
+              {
+                "id": "custom.lineInterpolation",
+                "value": "stepAfter"
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 2
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    10,
+                    6
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Agent B threshold"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FF9830"
+                }
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "line"
+              },
+              {
+                "id": "custom.showPoints",
+                "value": "never"
+              },
+              {
+                "id": "custom.lineInterpolation",
+                "value": "stepAfter"
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 2
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    10,
+                    6
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Session score vs calibrated threshold",
+      "description": "One point per closed session (B3 score: mean surprise per transition, plus argument flags for Agent B; query A, scores). Dashed line: calibration.threshold of the newest B3 model per agent (query B, other_events). Points above the line are flagged sessions. Sessions without any tool call score very high (<START> → <END>); zoom the y-axis if they compress the rest.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "atgm-postgres"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 3,
+        "w": 12,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "atgm-postgres"
+          },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "time_series",
+          "rawSql": "SELECT occurred_at AS time, 'Agent ' || agent_id || ' session' AS metric, score AS value\nFROM scores\nWHERE detector = 'markov' AND agent_id IN ($agent) AND $__timeFilter(occurred_at)\nORDER BY 1"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "atgm-postgres"
+          },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "time_series",
+          "rawSql": "WITH latest AS (\n  SELECT DISTINCT ON (coalesce(data->>'agent', 'B'))\n         coalesce(data->>'agent', 'B') AS agent,\n         data->'transition_table'->'calibration'->'threshold' AS thr\n  FROM other_events\n  WHERE event_type = 'model.trained' AND data->>'model' = 'b3-markov-chain'\n  ORDER BY coalesce(data->>'agent', 'B'), occurred_at DESC)\nSELECT x.t AS time, 'Agent ' || agent || ' threshold' AS metric,\n       (thr->>(CASE agent WHEN 'A' THEN '1' ELSE '2' END))::float AS value\nFROM latest, (VALUES ($__timeFrom()), ($__timeTo())) AS x(t)\nWHERE agent IN ($agent)\nORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "points",
+            "pointSize": 5,
+            "axisLabel": "nats / transition",
+            "spanNulls": false,
+            "fillOpacity": 0
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Agent A session"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Agent B session"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FF9830"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Agent A threshold"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "line"
+              },
+              {
+                "id": "custom.showPoints",
+                "value": "never"
+              },
+              {
+                "id": "custom.lineInterpolation",
+                "value": "stepAfter"
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 2
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    10,
+                    6
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Agent B threshold"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FF9830"
+                }
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "line"
+              },
+              {
+                "id": "custom.showPoints",
+                "value": "never"
+              },
+              {
+                "id": "custom.lineInterpolation",
+                "value": "stepAfter"
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 2
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    10,
+                    6
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 4,
+      "type": "barchart",
+      "title": "Most frequent alerting transitions",
+      "description": "Top 15 transitions (last K calls → next tool) that raised out_of_order. `<END>` = the session stopped in an unusual place, `<UNK>` = a tool outside the model vocabulary. A transition that keeps alerting across many normal-looking sessions is a rare legitimate order (false-alarm candidate, e.g. describe_columns on Agent A). The transition is rebuilt from agent_events (previous K tool calls in event-time order, K = 1 for A, 2 for B as in MARKOV_ORDER_A/B); an alert on session.ended is shown as → <END>.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "atgm-postgres"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 13,
+        "w": 24,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "atgm-postgres"
+          },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "WITH al AS (\n  SELECT agent_id, session_id, scored_event_id\n  FROM scores\n  WHERE detector = 'markov_order' AND agent_id IN ($agent) AND $__timeFilter(occurred_at)),\nev AS (\n  SELECT e.event_id, e.agent_id, e.tool_name,\n         lag(e.tool_name, 1) OVER w AS p1, lag(e.tool_name, 2) OVER w AS p2\n  FROM agent_events e\n  WHERE e.session_id IN (SELECT session_id FROM al)\n    AND (e.tool_name IS NOT NULL OR e.event_id IN (SELECT scored_event_id FROM al))\n  WINDOW w AS (PARTITION BY e.session_id ORDER BY e.occurred_at, e.event_id))\nSELECT ev.agent_id || ': ' ||\n       CASE WHEN ev.agent_id = 'A' THEN coalesce(ev.p1, '<START>')\n            ELSE coalesce(ev.p2, '<START>') || '>' || coalesce(ev.p1, '<START>') END\n       || ' → ' || coalesce(ev.tool_name, '<END>') AS transition,\n       count(*) AS alerts\nFROM al JOIN ev ON ev.event_id = al.scored_event_id\nGROUP BY 1 ORDER BY 2 DESC LIMIT 15"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#F2495C"
+          },
+          "custom": {
+            "fillOpacity": 85,
+            "lineWidth": 0
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "showValue": "auto",
+        "stacking": "none",
+        "barWidth": 0.8,
+        "groupWidth": 0.7,
+        "xTickLabelRotation": 0,
+        "xTickLabelSpacing": 0,
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        }
+      }
     }
   ]
 }
