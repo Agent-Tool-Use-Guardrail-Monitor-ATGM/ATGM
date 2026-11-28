@@ -14,11 +14,12 @@ class FakeProducer:
     def __init__(self):
         self.sent = []
 
-    def produce(self, topic, key, value):
+    def produce(self, topic, key, value, on_delivery):
         self.sent.append((topic, key, json.loads(value)))
+        on_delivery(None, None)
 
     def flush(self, timeout):
-        pass
+        return 0
 
 
 def test_save_and_load(tmp_path):

@@ -1,0 +1,23 @@
+# One cycle; schedule with cron as documented in B4's README.
+services:
+  b4-retrain-all:
+    profiles: [batch]
+    build:
+      context: .
+      dockerfile: services/batch-processing/b4-retraining-and-model-registry/Dockerfile
+    environment:
+      ANALYTICS_DB: "host=postgres dbname=analytics_db user=analytics_svc password=${SERVICE_DB_PASSWORD:?set it in .env}"
+      KAFKA_BOOTSTRAP: kafka:9092
+    volumes:
+      - b1-models:/models
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+    restart: "no"
+  b4-scheduler:
+    extends:
+      service: b4-retrain-all
+    command: ["--interval-seconds", "3600"]
+    restart: unless-stopped
