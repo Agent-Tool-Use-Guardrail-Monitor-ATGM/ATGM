@@ -8,10 +8,15 @@ services:
     environment:
       ANALYTICS_DB: "host=postgres dbname=analytics_db user=analytics_svc password=${SERVICE_DB_PASSWORD:?set it in .env}"
       KAFKA_BOOTSTRAP: kafka:9092
-      B4_HOLDOUT_SCENARIOS: ${B4_HOLDOUT_SCENARIOS:-}
-      B4_AGENT_A_HOLDOUT: ${B4_AGENT_A_HOLDOUT:-}
+      B4_HOLDOUT_SCENARIOS: ${B4_HOLDOUT_SCENARIOS:-b4-holdout.jsonl}   # Agent B sessions never used for training
+      B4_AGENT_A_HOLDOUT: ${B4_AGENT_A_HOLDOUT:-}                       # none yet: B3-A is reported as skipped
+      B4_MODELS_DIR: /models            # each registry is the volume its trainer and scorer use
+      B4_B2_MODELS_DIR: /models-b2
+      B4_B3_MODELS_DIR: /models-b3
     volumes:
       - b1-models:/models
+      - b2-models:/models-b2
+      - b3-models:/models-b3
       - ./dataset/agent_b:/dataset:ro
       - ./dataset/agent_a:/dataset-a:ro
     depends_on:

@@ -28,3 +28,11 @@ def test_b2_compares_same_holdout():
     rows = [("a", calls, []), ("b", calls, ["unsafe_args", "skipped_check", "out_of_order"])]
     old, new = gate.b2_scores(Model([[0, 0, 0], [0, 0, 0]]), Model([[0, 0, 0], [1, 1, 1]]), rows)
     assert new > old
+
+
+def test_no_fair_comparison_is_reported_as_skipped(monkeypatch, capsys):
+    def compare():
+        raise ValueError("existing champion and staged candidate are required")
+    monkeypatch.setattr(gate, "compare", compare)
+    assert gate.main() == gate.SKIPPED
+    assert '"status": "skipped"' in capsys.readouterr().out

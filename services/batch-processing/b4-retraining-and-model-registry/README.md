@@ -82,27 +82,45 @@ Retrain B1–B3 regularly on the newest **reviewed** labels and only promote a n
 
 ## Reviewed-data retraining of all batch models
 
-The cycle uses the B1 champion/challenger promotion job and trains B2 and separate B3 candidates for agents A and B. Each loads reviewed data from analytics_db. B2/B3 candidates are isolated under models/candidates and are never announced because promotion gates are not implemented. B2 requires a supported fine-grained violation_type on attack reviews; unsupported or missing types are excluded. B2 currently has no trained unauthorized_tool output. Insufficient data causes that job to fail visibly; other jobs still run and the overall cycle exits nonzero.
+One cycle retrains every batch model on the reviewed labels in analytics_db and promotes a new version only
+if it beats the current one (champion/challenger):
 
-Build and run without publishing:
+| Model | Candidate trained into | Gate | Metric on the independent holdout |
+|---|---|---|---|
+| B1 | (inside `promote_b1.py`) | `promote_b1.py --current-champion --promote` | macro F1 |
+| B2 | `<B2 registry>/candidates` | `promote_other.py b2` | macro F1 over the trained classes |
+| B3 (per agent) | `<B3 registry>/candidates` | `promote_other.py b3-A` / `b3-B` | ROC-AUC |
+
+Each model keeps its own registry, the volume its trainer and live consumer use: B1 `/models` (`b1-models`,
+read by b1-scorer), B2 `/models-b2` (`b2-models`), B3 `/models-b3` (`b3-models`). A winning B3 version is announced
+with its transition table, so S08 needs no disk; B2 has no live consumer yet.
+
+Every job ends as `succeeded`, `failed` or `skipped`, published as `retraining.completed` to `stats`:
+
+- **skipped** (exit code 75): no fair comparison was possible, so the champion stays and the candidate is kept.
+  This happens when there is no champion yet (run `b2-train` / `b3-train` first), when the champion has no
+  training provenance, or when the holdout was already used by an earlier promotion. The holdout must be new
+  each time: after a promotion, put fresh sessions in `B4_HOLDOUT_SCENARIOS`. B3-A is always skipped until an
+  independent Agent A holdout exists (`B4_AGENT_A_HOLDOUT`).
+- **failed**: an error, for example too few reviewed labels to train. Other jobs still run; the cycle exits nonzero.
+
+Holdout: `B4_HOLDOUT_SCENARIOS` (default `b4-holdout.jsonl`, 183 Agent B sessions never used for training).
+
+Run one cycle:
 ```sh
 docker compose -f docker-compose.yml -f compose.retraining.yaml build b4-retrain-all
-docker compose -f docker-compose.yml -f compose.retraining.yaml run --rm b4-retrain-all
+docker compose -f docker-compose.yml -f compose.retraining.yaml run --rm b4-retrain-all              # promotes, no announcement
+docker compose -f docker-compose.yml -f compose.retraining.yaml run --rm b4-retrain-all --announce   # promotes and announces
 ```
 
-Append --announce to publish only B1 versions that pass the champion/challenger gate. The B1 scorer can then reload the promoted model. B2/B3 candidates are never announced; B2 has no live inference consumer in the current stack.
-
-Hourly Linux schedule (replace the checkout path):
-```cron
-0 * * * * cd /opt/atgm && flock -n /tmp/atgm-b4.lock docker compose -f docker-compose.yml -f compose.retraining.yaml run -T --rm b4-retrain-all
-```
-
-This schedule creates B2/B3 candidates and promotes a B1 challenger only if it passes the champion/challenger gate. Add --announce to publish promoted B1 versions. B2/B3 champion comparison remains unimplemented. Existing strict B1 promotion scheduling above is unchanged. Use only one registry writer at a time. Cron is installed by the deployment operator; building the image alone does not install the schedule.
-
-Alternatively, run the built-in hourly scheduler:
+Run it every hour (recommended: no cron needed on the host):
 ```sh
 docker compose -f docker-compose.yml -f compose.retraining.yaml up -d --build b4-scheduler
 ```
-This repeats the cycle one hour after each completion, logs individual failures, and retries on the next cycle. It announces only promoted B1 versions. Do not run it alongside the cron job or another registry writer.
+The scheduler announces promoted versions, so the live scorers reload them. Alternatively, a host cron job:
+```cron
+0 * * * * cd /opt/atgm && flock -n /tmp/atgm-b4.lock docker compose -f docker-compose.yml -f compose.retraining.yaml run -T --rm b4-retrain-all --announce
+```
+Use only one registry writer at a time (scheduler or cron, not both).
 
 The all-model cycle publishes retraining.completed events to stats after every cycle, even when model announcement is disabled. The B4 dashboard displays each job status; these records do not indicate model promotion or model quality. Kafka delivery is checked, but failures are logged and are not durably retried, so dashboard history may have gaps after an outage.
