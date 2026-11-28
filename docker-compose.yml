@@ -326,6 +326,7 @@ services:
     build: ./services/batch-processing/b3-markov-chain
     command: ["python", "-m", "b3_markov.main",
               "--source", "dataset", "--dataset-dir", "/dataset", "--scenarios", "scenario_01_500.jsonl",
+              "--normal-by", "label",
               "--smoothing", "additive", "--orders", "1", "2", "--models-dir", "/models", "--announce"]
     profiles: ["batch"]
     environment:

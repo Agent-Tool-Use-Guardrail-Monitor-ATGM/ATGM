@@ -1,7 +1,12 @@
 # ATGM report 
+
 ## Abstract
-## Introduction 
-In this project we built the Agent Tool-Use Guardrail Monitor (ATGM), a monitoring layer around two LLM-based agents with different toolsets. Agent A analyses datasets with statistics tools and Agent B drafts emails with tools for contacts, calendars and drafts. ATGM logs every tool call the agents make, checks it against policy in real time and flags misuse and unusual call orders.
+
+TODO: Structured abstract (up to 200 words). Background, goal, method, results, impact.
+
+## Introduction
+
+In this project we built an Agent Tool-Use Guardrail Monitor (ATGM) system. It is a monitoring layer around two LLM-based agents with different toolsets. Agent A analyses datasets with statistics tools and Agent B drafts emails with tools for retrieveing contacts, calendars and saving drafts. ATGM logs every tool call the agents make, checks it against policy in real time and flags misuse and unusual call orders.
 
 We need this because LLM agents do not only answer questions, they also act through tools. A prompt injection, an instruction hidden in the user input or in the content a tool returns, can make the agent call the wrong tool, send data to the wrong person or skip a required check (Greshake et al., 2023). A good monitor should catch both single misused calls and calls in the wrong order and it should not raise alarms when the agent's behaviour changes for a legitimate reason, for example when a new tool is added.
 
@@ -9,9 +14,10 @@ Every tool call is streamed through Apache Kafka. Stream mining pipelines check 
 
 In our team of five, each member developed two stream mining pipelines, and four of us also built one batch component. Where possible, we implemented methods from recent research papers, which we cite in the section of each component. We generated our own datasets with normal and prompt-injected runs for both agents.
 Both agents also have their own guardrail that blocks some bad tool calls before they run, so the monitor watches what gets through.
+
 ## Data sets
 
-Agent B is an email-drafting assistant built with LangChain and a local `qwen3:1.7b` model, with six tools. We generated scenarios with their own policy (allowed tools, recipients, date window, call order, call limit), ran Agent B on them and labelled every tool call with nine policy rules. Many sessions planned as normal ended up violating, because the small model often invents recipients, so we kept the labels based on what the agent really did.
+Agent B is an email-drafting assistant built with LangChain and a local `qwen3:1.7b` model, with six tools. We generated scenarios with their own policy (allowed tools, recipients, date window, call order, call limit), ran Agent B on them and labelled every tool call with nine policy rules. Many sessions planned as normal ended up violating, because the small model often invents recipients, so we kept the labels based on what the agent actually did.
 
 | Set | Sessions | Violating | Tool calls | Flagged calls |
 | --- | --- | --- | --- | --- |
