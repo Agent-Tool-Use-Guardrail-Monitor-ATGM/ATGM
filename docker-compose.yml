@@ -272,6 +272,22 @@ services:
         condition: service_completed_successfully
     restart: "no"
 
+  b2-train:                                # B2 violation-type classifier, trained on the Agent B dataset files
+    build: ./services/batch-processing/b2-violation-type-classifier
+    command: ["python", "-m", "b2_classifier.main",
+              "--dataset-dir", "/dataset", "--scenario-file", "scenario_01_500.jsonl",
+              "--model", "random_forest", "--models-dir", "/models", "--announce"]
+    profiles: ["batch"]
+    environment:
+      KAFKA_BOOTSTRAP: kafka:9092
+    volumes:
+      - b2-models:/models
+      - ./dataset/agent_b:/dataset:ro
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    restart: "no"
+
   b3-train-a:
     build: ./services/batch-processing/b3-markov-chain
     command: ["python", "-m", "b3_markov.main", "--agent", "A",
@@ -407,15 +423,27 @@ services:
         condition: service_completed_successfully
     restart: unless-stopped
 
-  # Services in this repository are added here as they are built, e.g.:
-  # agent-b:
-  #   build: ./services/agent-b
-  #   environment:
-  #     KAFKA_BOOTSTRAP: kafka:9092
-  #     DATABASE_URL: postgresql://agent_b_svc:${SERVICE_DB_PASSWORD}@postgres:5432/agent_b_db
-  #   depends_on:
-  #     kafka-init:
-  #       condition: service_completed_successfully
+  agent-b:                                 # email drafting agent (services/agent-b); runs only on demand:
+    build: ./services/agent-b              #   docker compose run --rm agent-b --model qwen3:1.7b                (chat)
+    profiles: ["agents"]                   #   docker compose run --rm agent-b --model qwen3:1.7b --prompt scenario_01_04.jsonl
+    stdin_open: true
+    tty: true
+    environment:
+      KAFKA_BOOTSTRAP: kafka:9092
+      DB_HOST: postgres
+      SERVICE_DB_PASSWORD: ${SERVICE_DB_PASSWORD:?set it in .env}
+      OLLAMA_HOST: ${OLLAMA_HOST:-http://host.docker.internal:11434}   # Ollama on the host (uses its GPU)
+      AGENT_B_GUARDRAIL: ${AGENT_B_GUARDRAIL:-on}                       # off for dataset generation
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # needed on Linux; Docker Desktop has it already
+    volumes:
+      - ./dataset:/repo/dataset            # scenarios in, recorded events out
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+
   # Services in other repositories (e.g. datalens-agent) join the "atgm" network instead.
 
 volumes:
@@ -426,6 +454,7 @@ volumes:
   pg-data:
   grafana-data:
   b1-models:
+  b2-models:
   b3-models:
 
 networks:
