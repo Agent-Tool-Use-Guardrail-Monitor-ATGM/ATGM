@@ -130,6 +130,7 @@ def main() -> None:
     table = to_table(model, normal, calibration, **table_args)
 
     metrics = {"model": args.smoothing,
+               "training_session_ids": [str(s.session_id) for s in sessions],
                "parameters": {k: v for k, v in vars(args).items() if k != "announce"},
                "alpha": alpha_report, "data": profile(normal, adversarial), **experiment}
     if args.exclude_labels:

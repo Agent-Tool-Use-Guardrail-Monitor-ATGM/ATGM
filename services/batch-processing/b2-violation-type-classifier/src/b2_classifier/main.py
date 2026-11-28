@@ -77,6 +77,7 @@ def main() -> None:
         "dataset": args.scenario_file,
         "agent": "B",
         "training_source": args.source,
+        "training_session_ids": [str(session_id) for session_id, _, _ in sessions],
     }
 
     folder = model_store.save(

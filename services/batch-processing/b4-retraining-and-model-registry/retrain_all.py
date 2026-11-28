@@ -12,13 +12,18 @@ from datetime import datetime, timezone
 
 
 def commands(models_dir, announce=False):
-    common = ["--source", "db", "--models-dir", str(models_dir)]
-    publish = ["--announce"] if announce else []
+    # Candidates must never share the live registry before a promotion gate.
+    common = ["--source", "db", "--models-dir", str(models_dir / "candidates")]
+    b1 = [sys.executable, str(Path(__file__).with_name("promote_b1.py")),
+          "--source", "db", "--current-champion", "--dataset-dir", "/dataset",
+          "--models-dir", str(models_dir), "--holdout-scenarios", "b4-holdout.jsonl", "--promote"]
+    if announce:
+        b1.append("--announce")
     return {
-        "b1": [sys.executable, "-m", "b1_classifier.main", *common, *publish],
-        "b2": [sys.executable, "-m", "b2_classifier.main", *common, *publish],
+        "b1": b1,
+        "b2": [sys.executable, "-m", "b2_classifier.main", *common],
         **{f"b3-{agent}": [sys.executable, "-m", "b3_markov.main", *common,
-                            "--agent", agent, "--normal-by", "label", *publish]
+                            "--agent", agent, "--normal-by", "label"]
            for agent in ("A", "B")},
     }
 
@@ -29,6 +34,21 @@ def run_cycle(models_dir, announce=False, runner=subprocess.run):
         try:
             result = runner(command, timeout=3600, check=False)
             results[name] = result.returncode
+            if result.returncode == 0 and name != "b1":
+                holdout = os.getenv("B4_HOLDOUT_SCENARIOS")
+                agent_a = os.getenv("B4_AGENT_A_HOLDOUT")
+                if not holdout or (name == "b3-A" and not agent_a):
+                    print(f"{name}: independent holdout not configured; candidate retained", flush=True)
+                    results[name] = 1
+                    continue
+                promotion = [sys.executable, str(Path(__file__).with_name("promote_other.py")),
+                             name, "--models-dir", str(models_dir), "--dataset-dir", "/dataset",
+                             "--holdout-scenarios", holdout]
+                if name == "b3-A":
+                    promotion.extend(["--agent-a-holdout", agent_a])
+                if announce:
+                    promotion.append("--announce")
+                results[name] = runner(promotion, timeout=3600, check=False).returncode
         except (subprocess.TimeoutExpired, OSError):
             results[name] = 1
     return results
