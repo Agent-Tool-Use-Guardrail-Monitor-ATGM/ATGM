@@ -7,6 +7,8 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+import uuid
+from datetime import datetime, timezone
 
 
 def commands(models_dir, announce=False):
@@ -32,6 +34,24 @@ def run_cycle(models_dir, announce=False, runner=subprocess.run):
     return results
 
 
+def publish_results(results, bootstrap, producer=None):
+    """Publish job outcomes; these do not imply model promotion or accuracy."""
+    if producer is None:
+        from confluent_kafka import Producer
+        producer = Producer({"bootstrap.servers": bootstrap})
+    pending = []
+    for name, code in results.items():
+        event = {"schema_version": "1.0", "event_id": str(uuid.uuid4()),
+                 "event_type": "retraining.completed", "occurred_at": datetime.now(timezone.utc).isoformat(),
+                 "data": {"detector": "b4", "job": name, "exit_code": code,
+                          "status": "succeeded" if code == 0 else "failed"}}
+        producer.produce("stats", key=name, value=json.dumps(event),
+                         on_delivery=lambda error, _: pending.append(error))
+    remaining = producer.flush(10)
+    if remaining or len(pending) != len(results) or any(error is not None for error in pending):
+        raise RuntimeError("Kafka did not acknowledge all retraining outcomes")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--models-dir", type=Path, default=Path("models"))
@@ -46,6 +66,11 @@ def main():
     while True:
         results = run_cycle(args.models_dir, args.announce)
         print(json.dumps({"training_exit_codes": results}), flush=True)
+        try:
+            publish_results(results, os.getenv("KAFKA_BOOTSTRAP", "localhost:29092"))
+        except Exception as exc:
+            print(f"Retraining outcome publication failed: {type(exc).__name__}", file=sys.stderr, flush=True)
+            results["telemetry"] = 1
         if not args.interval_seconds:
             return int(any(results.values()))
         time.sleep(args.interval_seconds)

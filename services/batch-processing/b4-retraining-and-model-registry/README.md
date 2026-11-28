@@ -104,3 +104,5 @@ Alternatively, run the built-in hourly scheduler:
 docker compose -f docker-compose.yml -f compose.retraining.yaml up -d --build b4-scheduler
 ```
 This repeats the cycle one hour after each completion, logs individual failures, and retries on the next cycle. It creates artifacts without announcements by default. Do not run it alongside the cron job or another registry writer.
+
+The all-model cycle publishes retraining.completed events to stats after every cycle, even when model announcement is disabled. The B4 dashboard displays each job status; these records do not indicate model promotion or model quality. Kafka delivery is checked, but failures are logged and are not durably retried, so dashboard history may have gaps after an outage.

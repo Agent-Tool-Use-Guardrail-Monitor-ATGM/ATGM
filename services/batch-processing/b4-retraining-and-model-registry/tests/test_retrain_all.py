@@ -35,6 +35,7 @@ def test_scheduler_waits_between_cycles_and_keeps_failure_visible(monkeypatch, c
     monkeypatch.setenv("ANALYTICS_DB", "test")
     monkeypatch.setattr(module.sys, "argv", ["retrain_all", "--interval-seconds", "3600"])
     monkeypatch.setattr(module, "run_cycle", lambda *args: {"b2": 1})
+    monkeypatch.setattr(module, "publish_results", lambda *args: None)
     def stop(seconds):
         assert seconds == 3600
         raise KeyboardInterrupt
@@ -42,3 +43,29 @@ def test_scheduler_waits_between_cycles_and_keeps_failure_visible(monkeypatch, c
     with pytest.raises(KeyboardInterrupt):
         module.main()
     assert '"b2": 1' in capsys.readouterr().out
+
+
+def test_outcomes_publish_success_and_failure():
+    import json
+    class Producer:
+        def __init__(self):
+            self.events = []
+        def produce(self, topic, key, value, on_delivery):
+            self.events.append((topic, key, json.loads(value)))
+            on_delivery(None, None)
+        def flush(self, timeout):
+            return 0
+    producer = Producer()
+    module.publish_results({"b2": 0, "b3-A": 1}, "unused", producer)
+    assert [event[2]["data"]["status"] for event in producer.events] == ["succeeded", "failed"]
+    assert all(event[0] == "stats" for event in producer.events)
+
+
+def test_outcomes_fail_if_kafka_does_not_acknowledge():
+    class Producer:
+        def produce(self, *args, **kwargs):
+            pass
+        def flush(self, timeout):
+            return 1
+    with pytest.raises(RuntimeError):
+        module.publish_results({"b1": 0}, "unused", Producer())
