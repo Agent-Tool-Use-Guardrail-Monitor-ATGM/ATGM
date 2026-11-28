@@ -1,6 +1,6 @@
 # Agent A (DataLens)
 
-Agent A is DataLens, a statistics agent built by Maxim and Asmar. It lives in five repositories
+Agent A is DataLens, a statistics agent built by Maksim. It lives in five repositories
 next to this one (clone them into the same parent folder):
 
 | Repository | What it is |
@@ -8,7 +8,7 @@ next to this one (clone them into the same parent folder):
 | [datalens-identity](https://github.com/Agent-Tool-Use-Guardrail-Monitor-ATGM/datalens-identity) | Keycloak realm `datalens` (login, users, roles) |
 | [datalens-messaging](https://github.com/Agent-Tool-Use-Guardrail-Monitor-ATGM/datalens-messaging) | RabbitMQ for identity events |
 | [datalens-agent](https://github.com/Agent-Tool-Use-Guardrail-Monitor-ATGM/datalens-agent) | The agent: API, worker, tool policy, outbox and Kafka publisher |
-| [datalens-web](https://github.com/Agent-Tool-Use-Guardrail-Monitor-ATGM/datalens-web) | The web frontend |
+| [datalens-web](https://github.com/Agent-Tool-Use-Guardrail-Monitor-ATGM/datalens-web) | The web frontend (Asmar) |
 | [datalens-collector](https://github.com/Agent-Tool-Use-Guardrail-Monitor-ATGM/datalens-collector) | Runs experiment sessions and exports them as JSONL (see its `COMMANDS.md`) |
 
 ## How its events reach ATGM
