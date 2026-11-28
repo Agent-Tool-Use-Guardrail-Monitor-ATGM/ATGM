@@ -13,21 +13,357 @@
     "from": "now-6h",
     "to": "now"
   },
+  "templating": {
+    "list": [
+      {
+        "name": "agent",
+        "label": "Agent",
+        "type": "custom",
+        "query": "A,B",
+        "multi": true,
+        "includeAll": true,
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "options": [
+          {
+            "selected": true,
+            "text": "All",
+            "value": "$__all"
+          },
+          {
+            "selected": false,
+            "text": "A",
+            "value": "A"
+          },
+          {
+            "selected": false,
+            "text": "B",
+            "value": "B"
+          }
+        ]
+      }
+    ]
+  },
   "panels": [
     {
+      "id": 1,
       "type": "text",
       "title": "",
       "gridPos": {
         "x": 0,
         "y": 0,
         "w": 24,
-        "h": 6
+        "h": 3
       },
       "options": {
         "mode": "markdown",
-        "content": "**Placeholder for S07 Allow-list check** (owner: Agnes).\n\nAdd panels in Grafana (*Edit → Add visualization*, data source *ATGM (PostgreSQL)*), then *Share → Export → Save to file* and replace this file (`services/visualization/dashboards/stream/s07-allow-list-check.json`). Keep the `uid` `atgm-s07-allow-list-check`.\n\nTables: `agent_events`, `scores`, `alarms`, `labels`, `other_events` (see services/storage-sink/README.md)."
+        "content": "**S07 Allow-list check** (owner: Agnes): deterministic guard. Every tool call of Agent A and Agent B is checked against the agent's current `toolset-config` and a static per-agent policy (call caps, ordering, argument values); each broken rule is one `violation.flagged` event on `flags` (stored in `other_events`). No training, so no false-alarm rate to calibrate: on the recorded data only sessions where the model asked for a non-existent tool are flagged (`tool_not_allowed`). Counts are de-duplicated on `flagged_event_id` + `rule` (delivery is at-least-once)."
+      }
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Flags per 5 min by severity",
+      "description": "Distinct flags (one per call and broken rule). high = tool not allowed, foreign recipient, secret in arguments, content changed after the scan, unsafe dataset id, header injection; medium = caps, preconditions, Agent A argument values, contact wildcards, invalid dates; low = date out of window. A step in high flags right after a `toolset-config` change usually means a tool was revoked while the agent still uses it.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "atgm-postgres"
       },
-      "id": 1
+      "gridPos": {
+        "x": 0,
+        "y": 3,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "atgm-postgres"
+          },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "time_series",
+          "rawSql": "SELECT $__timeGroupAlias(occurred_at, '5m'), coalesce(data->>'severity', 'unknown') AS metric,\n       count(DISTINCT coalesce(data->>'flagged_event_id', event_id) || '|' || coalesce(data->>'rule', '')) AS value\nFROM other_events\nWHERE event_type = 'violation.flagged' AND coalesce(data->>'detector', 'allow_list') = 'allow_list' AND coalesce(data->>'agent_id', agent_id) IN ($agent) AND $__timeFilter(occurred_at)\nGROUP BY 1, 2 ORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "min": 0,
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 85,
+            "lineWidth": 0,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "high"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#F2495C"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "medium"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FF9830"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "low"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FADE2A"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "unknown"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#8E8E8E"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "barchart",
+      "title": "Flags by rule and agent",
+      "description": "Which policy rules fire, per agent, in the selected range. Agent A's `tool_not_allowed` comes mostly from the model asking for a tool the runner cannot name (`unknown_tool`), also in normal sessions; if it jumps for `finalize_statistics` or `request_clarification`, the published `toolset-config` is missing the two control tools. Argument rules (`recipient_not_allowed`, `secret_in_args`, `unscanned_content`) catch attacks that leave the tool order normal.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "atgm-postgres"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 3,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "atgm-postgres"
+          },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "SELECT coalesce(data->>'rule', 'unknown') AS rule,\n       count(DISTINCT coalesce(data->>'flagged_event_id', event_id) || '|' || coalesce(data->>'rule', '')) FILTER (WHERE coalesce(data->>'agent_id', agent_id) = 'A') AS \"Agent A\",\n       count(DISTINCT coalesce(data->>'flagged_event_id', event_id) || '|' || coalesce(data->>'rule', '')) FILTER (WHERE coalesce(data->>'agent_id', agent_id) = 'B') AS \"Agent B\"\nFROM other_events\nWHERE event_type = 'violation.flagged' AND coalesce(data->>'detector', 'allow_list') = 'allow_list' AND coalesce(data->>'agent_id', agent_id) IN ($agent) AND $__timeFilter(occurred_at)\nGROUP BY 1 ORDER BY count(DISTINCT coalesce(data->>'flagged_event_id', event_id) || '|' || coalesce(data->>'rule', '')) DESC"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "fillOpacity": 85,
+            "lineWidth": 0
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Agent A"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Agent B"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FF9830"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "orientation": "horizontal",
+        "showValue": "auto",
+        "stacking": "normal",
+        "barWidth": 0.8,
+        "groupWidth": 0.7,
+        "xTickLabelRotation": 0,
+        "xTickLabelSpacing": 0,
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Share of sessions flagged, per 30 min",
+      "description": "Sessions with at least one flag divided by sessions with any event in `agent_events`, per agent and 30-minute bucket. On normal traffic this should stay near the unknown-tool rate (the recorded Agent A data: 13 of 73 normal sessions); a rise means an attack wave, a revoked tool, or a policy change (`policy_version`). Buckets with few sessions are noisy.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "atgm-postgres"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "atgm-postgres"
+          },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "time_series",
+          "rawSql": "WITH sessions AS (\n  SELECT $__timeGroup(occurred_at, '30m') AS t, agent_id, count(DISTINCT session_id) AS n\n  FROM agent_events\n  WHERE agent_id IN ($agent) AND $__timeFilter(occurred_at)\n  GROUP BY 1, 2),\nflagged AS (\n  SELECT $__timeGroup(occurred_at, '30m') AS t, coalesce(data->>'agent_id', agent_id) AS agent_id, count(DISTINCT session_id) AS n\n  FROM other_events\n  WHERE event_type = 'violation.flagged' AND coalesce(data->>'detector', 'allow_list') = 'allow_list' AND coalesce(data->>'agent_id', agent_id) IN ($agent) AND $__timeFilter(occurred_at)\n  GROUP BY 1, 2)\nSELECT s.t AS time, 'Agent ' || s.agent_id AS metric, 100.0 * coalesce(f.n, 0) / s.n AS value\nFROM sessions s LEFT JOIN flagged f ON f.t = s.t AND f.agent_id = s.agent_id\nORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "always",
+            "pointSize": 5,
+            "spanNulls": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Agent A"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Agent B"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FF9830"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
     }
   ]
 }
