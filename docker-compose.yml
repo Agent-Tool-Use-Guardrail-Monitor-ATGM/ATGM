@@ -240,6 +240,23 @@ services:
         condition: service_completed_successfully
     restart: unless-stopped
 
+  models-init:                             # one-shot: trains the batch models whose volume is empty, then exits
+    build:                                 # (services/models-init); a fresh deployment needs only `up -d`
+      context: .
+      dockerfile: services/models-init/Dockerfile
+    environment:
+      KAFKA_BOOTSTRAP: kafka:9092
+    volumes:
+      - b1-models:/models-b1
+      - b2-models:/models-b2
+      - b3-models:/models-b3
+      - ./dataset/agent_b:/dataset:ro
+      - ./dataset/agent_a:/dataset-a:ro
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    restart: "no"
+
   b1-scorer:
     build: ./services/batch-processing/b1-binary-classifier
     command: ["python", "-m", "b1_classifier.scorer"]
