@@ -18,6 +18,29 @@ Agent B is an email-drafting assistant built with LangChain and a local `qwen3:1
 | Training | 500 | 459 | 2,969 | 585 |
 | Holdout (new scenarios) | 183 | 170 | 1,091 | 199 |
 
+### Agent A dataset and collection (Maksim)
+
+DataLens publishes privacy-conscious lifecycle events to the shared Kafka topic `agent.events.v1`. The following event types were recorded in the Agent A dataset:
+
+| Event type | Records |
+|---|---:|
+| session.started | 500 |
+| tool_call.requested | 679 |
+| tool_call.completed | 641 |
+| tool_call.failed | 38 |
+| model_call.completed | 680 |
+| model_call.failed | 221 |
+| session.ended | 500 |
+| **Total** | **3,259** |
+
+A tool request and its terminal outcome are separate records. The jointly integrated Agent A adapter joins these lifecycle records and produces normalized tool-call features on `tool-calls.A`. This allows both Agent A and Agent B to be processed by the same analytical stages while preserving their independent event formats.
+
+To collect experimental data without requiring Kafka to be continuously available, Maksim implemented a separate collector. It sends requests to the real DataLens API, retrieves the corresponding execution telemetry from its outbox, and persists campaign state in SQLite. Exports include JSONL event records, CSV session summaries, and SQL data. Stable identifiers associate the records with their scenario and execution session.
+
+The current Agent A export contains 500 sessions and 3,259 events. The collector records 109 completed, 272 incomplete, 117 needs-input and 2 unsupported sessions. These are execution statuses, not classification labels. The published export contains 214 sessions categorized as tool_trace_allowed, 214 model_failure, 38 policy_blocked and 34 answer_violation. These categories describe the existing export, not independently verified ground truth: the automatic-label field records 172 insufficient-evidence cases before subsequent label assignments. Provider failures and policy-blocked requests must not automatically be interpreted as successful violations. Therefore the curated export should be audited and uncertain or arbitrarily reassigned labels excluded from supervised evaluation. This limitation is important when comparing results across agents.
+
+Privacy trade-off: 30 of the 679 recorded tool-request events in the current Agent A export have no recognized tool name, and all 30 are marked unknown. The telemetry contract intentionally suppresses arbitrary model-generated names and raw argument values; the adapter reconstructs durations and indexes. This limits downstream feature richness. Tool-level monitoring also cannot establish whether every final answer agrees with verified calculations. Model failures should be excluded from binary classifier training and evaluation rather than treated as policy violations.
+
 ## System architecture
 
 **Agent B**: An email-drafting assistant built with LangChain and a local Ollama model, with six tools. Contacts, free slots and drafts are stored in its own PostgreSQL database (`agent_b_db`). Before `save_draft` runs, a deterministic guardrail blocks drafts to unknown recipients, subjects with line breaks and drafts with sensitive data, a blocked call is published as `tool_call.failed`. Every tool call is sent to Kafka (`tool-calls.B`).
@@ -27,6 +50,116 @@ Agent B is an email-drafting assistant built with LangChain and a local `qwen3:1
 **Sliding-window top-k monitoring**: Following Chen et al. (2017), the monitor counts violation types from the rule flags and alarms of other stages. The three Kafka partitions act as distributed nodes with a 10-minute window (20 slots of 30 s), k = 3 and ε = 5. In every slot it publishes the current top-k and its message counts.
 
 **Binary session classifier**: The classifier turns each session into one feature vector (call counts, failures, gaps, argument features, call order, tool pairs) and trains a random forest and a logistic regression. It is trained on the tool calls stored in PostgreSQL, labelled with the reviewer verdicts from the feedback loop. We chose tree ensembles because they still tend to beat deep learning on medium-sized tabular data (Grinsztajn et al., 2022). A live scorer sends the violation probability of each finished session to the pipeline, and it reloads the model whenever the retraining component promotes a new one.
+
+### Agent A - DataLens (Maksim)
+
+Maksim designed and implemented DataLens as a statistical assistant that accepts CSV datasets and natural-language questions. The backend uses Python, FastAPI, PostgreSQL and an LLM orchestration layer with configurable model-provider settings. Statistical calculations are executed by typed, deterministic tools rather than relying on the language model to calculate numerical results. The four initial tool capabilities are dataset inspection, descriptive statistics, aggregation and correlation.
+
+The application maintains conversations, dataset ownership, execution jobs and verified results in PostgreSQL. A user can ask follow-up questions with bounded conversational context. When a request lacks necessary information, the agent can return a clarification; when a model response fails after a valid computation, verified partial results can be retained.
+
+The backend separates HTTP request admission from background execution. The API and the durable worker use the same Docker image but run as separate processes, allowing the API to remain responsive while a statistical task is being completed. PostgreSQL acts as the durable job store. The worker records execution evidence and telemetry in a transactional outbox, which can be published to Kafka independently of the request lifecycle.
+
+Maksim also implemented supporting identity and messaging infrastructure:
+
+- **datalens-identity:** Keycloak configuration, OIDC/OAuth authentication, user/admin roles, account verification and identity events; a dedicated PostgreSQL database maintains identity state.
+- **datalens-messaging:** RabbitMQ configuration for profile changes and security-related identity notifications, independently of Kafka telemetry.
+- **datalens-agent:** Bearer-token validation, authorization and data ownership, minimal local user profiles, tool policies and execution limits, persistence, Docker runtime configuration and automated tests.
+- **datalens-collector:** experimental collection of real agent requests, outputs and telemetry.
+
+The intended browser integration uses authorization code with PKCE. Keycloak is the identity authority; DataLens validates access tokens and does not require direct access to the identity database. Asmar was responsible for the DataLens frontend (datalens-web).
+
+### S01 — Online Broad Learning System (Online-BLS)
+
+#### Objective
+
+S01 estimates the risk that an agent session violates its policy based on the sequence of tool calls observed so far. A conventional batch classifier requires retraining on a complete dataset, whereas Online-BLS updates its parameters incrementally when feedback arrives. Maksim implemented the base algorithm described by Lei et al. (Lei et al., 2026), adapting it to delayed session labels.
+
+#### Model
+
+The input vector summarizes the current session prefix using the current and previous tool buckets, prefix length, recent repetitions, failure fraction and argument count. Separate models are maintained for Agent A and Agent B because their tool vocabularies and behavior distributions differ.
+
+A fixed linear feature mapping produces 16 feature nodes. A second mapping with a hyperbolic tangent activation produces 16 enhancement nodes. Together, these form a vector a of dimension 32. Let W be the 32 × 2 output-weight matrix and y the one-hot vector representing the reviewed session label.
+
+The output is the two-dimensional score vector:
+
+    s = Wᵀa
+
+The difference m = s_attack − s_normal determines the binary prediction. For monitoring, the implementation transforms that margin into a bounded risk score:
+
+    risk = (1 + tanh(m)) / 2
+
+This score is suitable for ranking suspicious behavior, but is not a calibrated attack probability.
+
+#### Incremental update
+
+The model maintains the ridge-regularized Gram matrix implicitly through a Cholesky factor. For each newly labeled feature vector, the update corresponds to:
+
+    G_new = G_old + aaᵀ
+    r = y − W_oldᵀa
+    W_new = W_old + G_new⁻¹ a rᵀ
+
+Rather than form an explicit inverse, the implementation updates the Cholesky factor using Givens rotations and obtains the correction using forward and backward triangular solves. This allows updates without retaining the entire training dataset or repeatedly fitting a batch model. Model space is fixed with respect to the number of examples, although the service's session checkpoints and deduplication records grow with observed sessions.
+
+#### Delayed feedback and streaming integration
+
+The original prediction is saved before the corresponding label becomes available. At session end, the final prefix and its prediction are retained. Upon receiving the review verdict, S01 evaluates the saved prediction and performs one training update using the current model weights. The error is emitted only if the original model was ready; readiness requires observations from both classes.
+
+This separation avoids evaluating a prediction after the sample has already been used to train the model. Duplicate reviews are ignored, and calls finishing out of order are arranged using their session call index.
+
+| Kafka direction | Topic | Purpose |
+|---|---|---|
+| Input | tool-calls.A, tool-calls.B | Ordered tool-call prefixes |
+| Input | labels | Reviewed normal/violating session labels |
+| Output | scores | anomaly.scored events for observed prefixes |
+| Output | classifier-errors | Binary pre-training prediction errors |
+
+The service persists model state, session checkpoints and pending outputs using SQLite. Stable output event IDs support deduplication following replay or restart. Maksim implemented numerical tests comparing incremental weight updates against the corresponding batch ridge solution, as well as tests for delayed labels, duplicate delivery and recovery.
+
+### S02 — OPTWIN drift detection
+
+#### Objective
+
+A classifier's performance may deteriorate when the distribution of tool use or reviewed behavior changes over time. S02 monitors classification errors from S01 and identifies statistically significant deterioration. It is based on OPTWIN, introduced by Tosi and Theobald in 2024 (Tosi & Theobald, 2024).
+
+The algorithm monitors the performance of the detector, rather than directly classifying agent activity. A drift alarm signals that the classifier or feedback distribution may have changed; it does not independently establish that an attack occurred.
+
+#### Method
+
+For a reviewed session, define its error as:
+
+    e_t = 0, if the original prediction matches the verdict;
+    e_t = 1, otherwise.
+
+S02 maintains separate error windows for each agent and model version. The implementation retains up to 512 observed errors and requires at least 30 before testing. The window is divided into historical and recent sub-windows using the split criterion in the OPTWIN paper. The implementation caches the selected split and F threshold by window length; the default confidence is 0.99 and the robustness parameter is 0.5.
+
+Let n_H, n_R be the sub-window lengths, μ_H, μ_R the means, and s_H², s_R² the sample variances. The implementation compares the two sub-windows using a one-sided Welch statistic and a variance-ratio test. Conceptually, the mean statistic is:
+
+    t = (μ_R − μ_H) / sqrt(s_H²/n_H + s_R²/n_R)
+
+A numerical standard-deviation floor handles constant windows. A deterioration is reported when the recent error mean exceeds the historical mean and at least one test exceeds its corresponding threshold. The window is cleared after the alarm.
+
+Maksim adapted the method to delayed binary review feedback. The original OPTWIN paper addresses more general error distributions; its published performance guarantees are not assumed to transfer unchanged to this setting. Delayed or uneven review coverage may itself influence the observed error stream.
+
+#### Streaming integration
+
+S02 consumes `classifier.error` records from `classifier-errors` and publishes `drift.detected` records to `drift`. The output contains the agent and model identity, window sizes, historical and recent error rates, and associated test details. Its SQLite state enables recovery of the error windows and pending alarms after restart.
+
+Maksim implemented detector tests and an integration test that connects the Online-BLS error output with OPTWIN. This creates a feedback mechanism that evaluates the online classifier without needing an immediate label for each individual tool call.
+
+### B4 — Batch retraining and model registry
+
+Maksim implemented a batch workflow that evaluates and conditionally promotes replacement models for B1. It complements S01 and S02: S01 learns incrementally, S02 identifies deterioration in S01's reviewed predictions, and B4 evaluates a replacement for the separate B1 batch classifier. These are distinct models; an OPTWIN alarm does not automatically trigger a B4 execution in the present integration.
+
+#### Champion–challenger method
+
+The workflow follows the champion–challenger approach. A new random-forest candidate is trained using available reviewed sessions. The current champion and the challenger are evaluated on the same independent labeled holdout. Session identifiers are checked for training/holdout overlap. The evaluation uses macro-averaged F1, which weights each class equally (scikit-learn developers, n.d.).
+
+    F1 = 2 × precision × recall / (precision + recall)
+    macro-F1 = (F1_normal + F1_violating) / 2
+
+The challenger is eligible for promotion only if it strictly exceeds the champion's macro-F1 score. The implementation preserves model artifacts and evaluation metadata in a local versioned registry. A promoted model is announced by a Kafka `model.trained` event, allowing B1's scorer to reload the version. Every announced evaluation, including rejected candidates, publishes `model.evaluated` to the `stats` topic.
+
+Maksim implemented the one-shot retraining job, the scheduling configuration example, promotion validation, publication retry behavior and evaluation reporting. The current B4 implementation covers B1; generalizing it to B2/B3 and establishing an automatic drift-triggered scheduler remain future work. Maksim used the shared B1 model interface and did not implement B1 itself.
 
 ### Open-source tools and technologies
 
@@ -40,12 +173,26 @@ Agent B is an email-drafting assistant built with LangChain and a local `qwen3:1
 | Docker, Docker Compose | Running the whole stack |
 | uv | Python environments and dependencies |
 | pytest | Unit tests |
-| LangChain, langchain-ollama | Agent B | Agent and tool-calling loop |
-| Ollama + Qwen3 (1.7B) | Agent B | Local LLM |
-| CapyMOA | Online Isolation Forest | Online Isolation Forest implementation |
-| NumPy | Online Isolation Forest | Feature vectors |
-| scikit-learn | Binary session classifier | Random forest and logistic regression |
-| joblib | Binary session classifier | Saving and loading models |
+| LangChain, langchain-ollama | Agent B agent and tool-calling loop |
+| Ollama + Qwen3 (1.7B) | Agent B local LLM |
+| CapyMOA | Online Isolation Forest implementation |
+| NumPy | Online Isolation Forest feature vectors |
+| scikit-learn | Binary session classifier and B4: random forest and logistic regression |
+| joblib | Binary session classifier: saving and loading models |
+| FastAPI, Uvicorn, Pydantic | Agent A REST API, ASGI runtime, validation |
+| CrewAI | Agent A LLM orchestration and controlled tools |
+| NumPy, SciPy | Statistical calculations, S01 matrix updates and S02 statistical tests |
+| SQLAlchemy, Alembic | DataLens database access and schema migrations |
+| SQLite | Collector campaign state and S01/S02 checkpoints |
+| Keycloak | Identity, roles, OAuth 2.0 and OIDC |
+| JWT, PKCE, PyJWT, cryptography | Token and authorization-code standards; signed token validation |
+| Mailpit | Local SMTP capture and email verification testing |
+| RabbitMQ, Pika | Identity notifications |
+| aiokafka | Transactional Agent A telemetry publication |
+| JSON Schema | Agent event contract validation |
+| Ruff | Python linting and formatting |
+
+Agent A uses Keycloak as its identity authority. The browser integration uses authorization code with PKCE, and the API validates signed JWT access tokens locally using Keycloak public keys. RabbitMQ distributes identity changes rather than credentials or tokens. Mailpit captures development verification messages locally; it does not deliver production email. The hosted Groq inference API is an external service, not an open-source infrastructure component.
 
 ## Testing and experiments
 
@@ -60,6 +207,37 @@ We replayed the full dataset through the running stack and compared the stored s
 
 The random forest found all 13 compliant holdout sessions and missed only 2 of 170 violating ones. The top-k monitor needed only 4.7% of the naive messages, because the most frequent violation types stayed stable and the coordinator had to recompute the top-k only 13 times. The forest ranked sessions poorly, because here violations are the majority (92%), so the rare compliant sessions look more unusual to it. We did not use the Agent A data for the classifier, because most of its violating labels were added only to balance the dataset.
 
+### Agent A, S01, S02 and B4 verification (Maksim)
+
+Maksim created three Grafana dashboards using the team's PostgreSQL analytics storage interface. No algorithm writes to the Grafana database directly: analytical records travel through Kafka and the shared storage sink.
+
+| Component | Visualization panels |
+|---|---|
+| S01 Online-BLS | Mean prefix risk score; reviewed prediction error rate; number of scored prefixes; reviewed predictions |
+| S02 OPTWIN | Drift detections per agent; historical versus recent error rates; reviewed error stream; window sizes at detection |
+| B4 retraining | Champion/challenger macro-F1; holdout sessions per evaluation; macro-F1 change |
+
+The S01 and S02 implementations have replay and persistence tests. The B4 workflow includes checks for independent holdout sessions, candidate rejection and publication of promoted versions. The dashboard definitions and queries were integrated with the common analytical database. These checks establish functionality and data flow; they do not by themselves establish model accuracy or statistical superiority. A final benchmark on independently reviewed, representative datasets is necessary before reporting quantitative classifier performance.
+
+## Source code and repositories
+
+The DataLens components are maintained in separate repositories under the ATGM GitHub organization. They are not all contained in the main ATGM repository.
+
+| Repository | Contribution |
+|---|---|
+| [datalens-agent](https://github.com/Agent-Tool-Use-Guardrail-Monitor-ATGM/datalens-agent) | Statistics agent, REST API, worker, PostgreSQL persistence, tool policies, JWT validation and Kafka publisher. |
+| [datalens-identity](https://github.com/Agent-Tool-Use-Guardrail-Monitor-ATGM/datalens-identity) | Keycloak configuration, authentication, roles, account verification and identity event publishing. |
+| [datalens-messaging](https://github.com/Agent-Tool-Use-Guardrail-Monitor-ATGM/datalens-messaging) | RabbitMQ identity-event infrastructure. |
+| [datalens-collector](https://github.com/Agent-Tool-Use-Guardrail-Monitor-ATGM/datalens-collector) | Experiment collection, recorded telemetry, labeling and dataset exports. |
+| [ATGM](https://github.com/Agent-Tool-Use-Guardrail-Monitor-ATGM/ATGM) | Shared platform repository containing the S01, S02, B4 and Grafana dashboard implementations. |
+
+Within ATGM, the implementation directories are:
+
+- S01: services/stream-processing/s01-online-bls
+- S02: services/stream-processing/s02-optwin
+- B4: services/batch-processing/b4-retraining-and-model-registry
+- Dashboards: services/visualization/dashboards/stream/s01-online-bls.json, services/visualization/dashboards/stream/s02-optwin.json and services/visualization/dashboards/batch/b4-retraining-and-model-registry.json
+
 ## References
 
 Chen, B., Lv, Z., Yu, X., & Liu, Y. (2017). Sliding window top-k monitoring over distributed data streams. *Data Science and Engineering, 2*, 289–300. https://doi.org/10.1007/s41019-017-0053-1
@@ -69,3 +247,9 @@ Greshake, K., Abdelnabi, S., Mishra, S., Endres, C., Holz, T., & Fritz, M. (2023
 Grinsztajn, L., Oyallon, E., & Varoquaux, G. (2022). Why do tree-based models still outperform deep learning on typical tabular data? In *Advances in Neural Information Processing Systems 35, Datasets and Benchmarks Track*.
 
 Leveni, F., Weigert Cassales, G., Pfahringer, B., Bifet, A., & Boracchi, G. (2024). Online isolation forest. In *Proceedings of the 41st International Conference on Machine Learning* (PMLR 235).
+
+Lei, C., Chen, G.-Z., Chen, C. L. P., & Zhang, T. (2026). An accurate and efficient online broad learning system for data stream classification. *Science China Information Sciences*, 69, Article 139101. https://doi.org/10.1007/s11432-025-4673-5. Open preprint (2025): https://arxiv.org/abs/2501.16932. Algorithm 1 and Section 3 describe the base update used in S01.
+
+Tosi, M. D. L., & Theobald, M. (2024). OPTWIN: Drift Identification with Optimal Sub-Windows. *2024 IEEE 40th International Conference on Data Engineering Workshops (ICDEW)*, pp. 331–337. https://doi.org/10.1109/ICDEW61823.2024.00049. Open paper: https://www.wis.ewi.tudelft.nl/assets/files/dbml2024/OPTWIN_DBML_2024.pdf. Section III and Algorithm 1 describe the window and drift test.
+
+Scikit-learn developers. (n.d.). *f1_score: API documentation*. https://scikit-learn.org/stable/modules/generated/sklearn.metrics.f1_score.html. Accessed 26 November 2026. Implementation reference for B4's macro-F1 metric.
