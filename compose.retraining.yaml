@@ -8,8 +8,12 @@ services:
     environment:
       ANALYTICS_DB: "host=postgres dbname=analytics_db user=analytics_svc password=${SERVICE_DB_PASSWORD:?set it in .env}"
       KAFKA_BOOTSTRAP: kafka:9092
+      B4_HOLDOUT_SCENARIOS: ${B4_HOLDOUT_SCENARIOS:-}
+      B4_AGENT_A_HOLDOUT: ${B4_AGENT_A_HOLDOUT:-}
     volumes:
       - b1-models:/models
+      - ./dataset/agent_b:/dataset:ro
+      - ./dataset/agent_a:/dataset-a:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -19,5 +23,5 @@ services:
   b4-scheduler:
     extends:
       service: b4-retrain-all
-    command: ["--interval-seconds", "3600"]
+    command: ["--interval-seconds", "3600", "--announce"]
     restart: unless-stopped
