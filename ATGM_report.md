@@ -225,6 +225,34 @@ We replayed the full dataset through the running stack and compared the stored s
 
 The random forest found all 13 compliant holdout sessions and missed only 2 of 170 violating ones. The top-k monitor needed only 4.7% of the naive messages, because the most frequent violation types stayed stable and the coordinator had to recompute the top-k only 13 times. The forest ranked sessions poorly, because here violations are the majority (92%), so the rare compliant sessions look more unusual to it. We did not use the Agent A data for the classifier, because most of its violating labels were added only to balance the dataset.
 
+### Markov chain
+
+Agent A: 500 sessions: 443 normal (training), 57 other (evaluation).
+
+| Component & Method | Metric | Result |
+| --- | --- | --- |
+| Markov chain, order 1 | threshold | 1.761 |
+| Markov chain, order 1 | ROC-AUC | 0.473 |
+| Markov chain, order 1 | recall | 0.0877 |
+| Markov chain, order 1 | fpr | 0.1579 |
+| Markov chain, order 2 | threshold | 1.967 |
+| Markov chain, order 2 | ROC-AUC | 0.468 |
+| Markov chain, order 2 | recall | 0.0877 |
+| Markov chain, order 2 | fpr | 0.0519 |
+
+Agent B: 500 sessions: 41 normal (training), 459 other (evaluation).
+
+| Component & Method | Metric | Result |
+| --- | --- | --- |
+| Markov chain, order 1 | threshold | 2.482 |
+| Markov chain, order 1 | ROC-AUC | 0.681 |
+| Markov chain, order 1 | recall | 0.2962 |
+| Markov chain, order 1 | fpr | 0.0243 |
+| Markov chain, order 2 | threshold | 2.374 |
+| Markov chain, order 2 | ROC-AUC | 0.673 |
+| Markov chain, order 2 | recall | 0.3093 |
+| Markov chain, order 2 | fpr | 0.0244 |
+
 ### Agent A, S01, S02 and B4 verification (Maksim)
 
 Maksim created three Grafana dashboards using the team's PostgreSQL analytics storage interface. No algorithm writes to the Grafana database directly: analytical records travel through Kafka and the shared storage sink.
