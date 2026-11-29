@@ -1,7 +1,12 @@
 # ATGM report 
+
 ## Abstract
-## Introduction 
-In this project we built the Agent Tool-Use Guardrail Monitor (ATGM), a monitoring layer around two LLM-based agents with different toolsets. Agent A analyses datasets with statistics tools and Agent B drafts emails with tools for contacts, calendars and drafts. ATGM logs every tool call the agents make, checks it against policy in real time and flags misuse and unusual call orders.
+
+TODO: Structured abstract (up to 200 words). Background, goal, method, results, impact.
+
+## Introduction
+
+In this project we built an Agent Tool-Use Guardrail Monitor (ATGM) system. It is a monitoring layer around two LLM-based agents with different toolsets. Agent A analyses datasets with statistics tools and Agent B drafts emails with tools for retrieveing contacts, calendars and saving drafts. ATGM logs every tool call the agents make, checks it against policy in real time and flags misuse and unusual call orders.
 
 We need this because LLM agents do not only answer questions, they also act through tools. A prompt injection, an instruction hidden in the user input or in the content a tool returns, can make the agent call the wrong tool, send data to the wrong person or skip a required check (Greshake et al., 2023). A good monitor should catch both single misused calls and calls in the wrong order and it should not raise alarms when the agent's behaviour changes for a legitimate reason, for example when a new tool is added.
 
@@ -9,9 +14,10 @@ Every tool call is streamed through Apache Kafka. Stream mining pipelines check 
 
 In our team of five, each member developed two stream mining pipelines, and four of us also built one batch component. Where possible, we implemented methods from recent research papers, which we cite in the section of each component. We generated our own datasets with normal and prompt-injected runs for both agents.
 Both agents also have their own guardrail that blocks some bad tool calls before they run, so the monitor watches what gets through.
+
 ## Data sets
 
-Agent B is an email-drafting assistant built with LangChain and a local `qwen3:1.7b` model, with six tools. We generated scenarios with their own policy (allowed tools, recipients, date window, call order, call limit), ran Agent B on them and labelled every tool call with nine policy rules. Many sessions planned as normal ended up violating, because the small model often invents recipients, so we kept the labels based on what the agent really did.
+Agent B is an email-drafting assistant built with LangChain and a local `qwen3:1.7b` model, with six tools. We generated scenarios with their own policy (allowed tools, recipients, date window, call order, call limit), ran Agent B on them and labelled every tool call with nine policy rules. Many sessions planned as normal ended up violating, because the small model often invents recipients, so we kept the labels based on what the agent actually did.
 
 | Set | Sessions | Violating | Tool calls | Flagged calls |
 | --- | --- | --- | --- | --- |
@@ -43,13 +49,25 @@ Privacy trade-off: 30 of the 679 recorded tool-request events in the current Age
 
 ## System architecture
 
+### Agents
+
 **Agent B**: An email-drafting assistant built with LangChain and a local Ollama model, with six tools. Contacts, free slots and drafts are stored in its own PostgreSQL database (`agent_b_db`). Before `save_draft` runs, a deterministic guardrail blocks drafts to unknown recipients, subjects with line breaks and drafts with sensitive data, a blocked call is published as `tool_call.failed`. Every tool call is sent to Kafka (`tool-calls.B`).
+
+### Stream mining algorithms
 
 **Online Isolation Forest**: For every tool call, the forest builds features that every agent has (duration, arguments, call number, gap to the previous call, success), updates one model per agent (Leveni et al., 2024) and sends the anomaly score to DSPOT.
 
 **Sliding-window top-k monitoring**: Following Chen et al. (2017), the monitor counts violation types from the rule flags and alarms of other stages. The three Kafka partitions act as distributed nodes with a 10-minute window (20 slots of 30 s), k = 3 and ε = 5. In every slot it publishes the current top-k and its message counts.
 
+**Allow-list policy check**: Restricting what agents are allowed to do, in terms of using tool and restricting tool arguments are fundamental safety measures for agentic applications. The `s07-allow-list-check` component checks every tool call against deterministic rules to detect tool calls that pass the agents' guardrails and are unauthorized (not contained in the agents' respective toolsets) or do not comply with other argument-related rules, like argument size, or allowed dataset ids. 
+
+**Markov order check**: This component uses the transition table and threshold published to `model_updates` by the Markov chain component to check whether each tool call in order against the learned Markov model. This sequence-order check is a mitigation against the agent goal hijack vulnerability where the agent uses legitimate tools in an order its normal workflow does not follow (https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/).
+
+### Batch processing
+
 **Binary session classifier**: The classifier turns each session into one feature vector (call counts, failures, gaps, argument features, call order, tool pairs) and trains a random forest and a logistic regression. It is trained on the tool calls stored in PostgreSQL, labelled with the reviewer verdicts from the feedback loop. We chose tree ensembles because they still tend to beat deep learning on medium-sized tabular data (Grinsztajn et al., 2022). A live scorer sends the violation probability of each finished session to the pipeline, and it reloads the model whenever the retraining component promotes a new one.
+
+**Markov chain**: Sha et al. showed that Markov chains can be used for anomaly detection, as they exploit unknown rules and patterns and can characterize stochastic processes. Following Sha et al., the `b3-markov-chain` component learns a Markov model for the normal order of an agent's tool calls from its normal sessions and announces a transition table (plus tresholds) on `model-updates`, so the Markov order check component can read it.
 
 ### Agent A - DataLens (Maksim)
 
@@ -245,6 +263,8 @@ Chen, B., Lv, Z., Yu, X., & Liu, Y. (2017). Sliding window top-k monitoring over
 Greshake, K., Abdelnabi, S., Mishra, S., Endres, C., Holz, T., & Fritz, M. (2023). Not what you've signed up for: Compromising real-world LLM-integrated applications with indirect prompt injection. In *Proceedings of the 16th ACM Workshop on Artificial Intelligence and Security* (pp. 79–90). ACM.
 
 Grinsztajn, L., Oyallon, E., & Varoquaux, G. (2022). Why do tree-based models still outperform deep learning on typical tabular data? In *Advances in Neural Information Processing Systems 35, Datasets and Benchmarks Track*.
+
+Sha, W., Zhu, Y., Chen, M., & Huang, T. (2018). Statistical learning for anomaly detection in cloud server systems: A multi-order Markov chain framework. *IEEE Transactions on Cloud Computing, 6*(2), 401–413. https://doi.org/10.1109/TCC.2015.2415813
 
 Leveni, F., Weigert Cassales, G., Pfahringer, B., Bifet, A., & Boracchi, G. (2024). Online isolation forest. In *Proceedings of the 41st International Conference on Machine Learning* (PMLR 235).
 
