@@ -1,33 +1,229 @@
 {
-  "uid": "atgm-b4-retraining-and-model-registry",
-  "title": "B4 Retraining and model registry",
-  "tags": [
-    "atgm",
-    "batch"
-  ],
-  "timezone": "browser",
-  "schemaVersion": 39,
-  "version": 1,
-  "refresh": "30s",
-  "time": {
-    "from": "now-6h",
-    "to": "now"
-  },
-  "panels": [
-    {
-      "type": "text",
-      "title": "",
-      "gridPos": {
-        "x": 0,
-        "y": 0,
-        "w": 24,
-        "h": 6
-      },
-      "options": {
-        "mode": "markdown",
-        "content": "**Placeholder for B4 Retraining and model registry** (owner: Maxim).\n\nAdd panels in Grafana (*Edit → Add visualization*, data source *ATGM (PostgreSQL)*), then *Share → Export → Save to file* and replace this file (`services/visualization/dashboards/batch/b4-retraining-and-model-registry.json`). Keep the `uid` `atgm-b4-retraining-and-model-registry`.\n\nTables: `agent_events`, `scores`, `alarms`, `labels`, `other_events` (see services/storage-sink/README.md)."
-      },
-      "id": 1
-    }
-  ]
+    "uid":  "atgm-b4-retraining-and-model-registry",
+    "title":  "B4 Retraining and model registry",
+    "tags":  [
+                 "atgm",
+                 "batch"
+             ],
+    "timezone":  "browser",
+    "schemaVersion":  39,
+    "version":  3,
+    "refresh":  "30s",
+    "time":  {
+                 "from":  "now-24h",
+                 "to":  "now"
+             },
+    "panels":  [
+                   {
+                       "id":  1,
+                       "title":  "Champion and challenger macro F1",
+                       "description":  "Champion and challenger macro F1 on the same independent holdout, including rejected challengers.",
+                       "type":  "timeseries",
+                       "datasource":  {
+                                          "type":  "grafana-postgresql-datasource",
+                                          "uid":  "atgm-postgres"
+                                      },
+                       "gridPos":  {
+                                       "x":  0,
+                                       "y":  0,
+                                       "w":  12,
+                                       "h":  9
+                                   },
+                       "fieldConfig":  {
+                                           "defaults":  {
+                                                            "color":  {
+                                                                          "mode":  "palette-classic"
+                                                                      },
+                                                            "custom":  {
+                                                                           "drawStyle":  "line",
+                                                                           "lineWidth":  2,
+                                                                           "showPoints":  "always",
+                                                                           "spanNulls":  false
+                                                                       },
+                                                            "unit":  "percentunit",
+                                                            "min":  0,
+                                                            "max":  1
+                                                        },
+                                           "overrides":  [
+
+                                                         ]
+                                       },
+                       "options":  {
+                                       "legend":  {
+                                                      "displayMode":  "list",
+                                                      "placement":  "bottom",
+                                                      "showLegend":  true
+                                                  },
+                                       "tooltip":  {
+                                                       "mode":  "multi"
+                                                   }
+                                   },
+                       "targets":  [
+                                       {
+                                           "refId":  "A",
+                                           "datasource":  {
+                                                              "type":  "grafana-postgresql-datasource",
+                                                              "uid":  "atgm-postgres"
+                                                          },
+                                           "editorMode":  "code",
+                                           "rawQuery":  true,
+                                           "format":  "time_series",
+                                           "rawSql":  "SELECT occurred_at AS time, (data-\u003e\u0027metrics\u0027-\u003e\u003e\u0027champion_macro_f1\u0027)::float AS champion, (data-\u003e\u0027metrics\u0027-\u003e\u003e\u0027challenger_macro_f1\u0027)::float AS challenger FROM other_events WHERE event_type = \u0027model.evaluated\u0027 AND data-\u003e\u003e\u0027detector\u0027 = \u0027b4\u0027 AND $__timeFilter(occurred_at) ORDER BY 1"
+                                       }
+                                   ]
+                   },
+                   {
+                       "id":  2,
+                       "title":  "Holdout sessions per evaluation",
+                       "description":  "Number of independent holdout sessions used for each completed comparison.",
+                       "type":  "timeseries",
+                       "datasource":  {
+                                          "type":  "grafana-postgresql-datasource",
+                                          "uid":  "atgm-postgres"
+                                      },
+                       "gridPos":  {
+                                       "x":  12,
+                                       "y":  0,
+                                       "w":  12,
+                                       "h":  9
+                                   },
+                       "fieldConfig":  {
+                                           "defaults":  {
+                                                            "color":  {
+                                                                          "mode":  "palette-classic"
+                                                                      },
+                                                            "custom":  {
+                                                                           "drawStyle":  "line",
+                                                                           "lineWidth":  2,
+                                                                           "showPoints":  "always",
+                                                                           "spanNulls":  false
+                                                                       }
+                                                        },
+                                           "overrides":  [
+
+                                                         ]
+                                       },
+                       "options":  {
+                                       "legend":  {
+                                                      "displayMode":  "list",
+                                                      "placement":  "bottom",
+                                                      "showLegend":  true
+                                                  },
+                                       "tooltip":  {
+                                                       "mode":  "multi"
+                                                   }
+                                   },
+                       "targets":  [
+                                       {
+                                           "refId":  "A",
+                                           "datasource":  {
+                                                              "type":  "grafana-postgresql-datasource",
+                                                              "uid":  "atgm-postgres"
+                                                          },
+                                           "editorMode":  "code",
+                                           "rawQuery":  true,
+                                           "format":  "time_series",
+                                           "rawSql":  "SELECT occurred_at AS time, (data-\u003e\u0027metrics\u0027-\u003e\u003e\u0027held_out_sessions\u0027)::int AS sessions FROM other_events WHERE event_type = \u0027model.evaluated\u0027 AND data-\u003e\u003e\u0027detector\u0027 = \u0027b4\u0027 AND $__timeFilter(occurred_at) ORDER BY 1"
+                                       }
+                                   ]
+                   },
+                   {
+                       "id":  3,
+                       "title":  "Macro F1 change",
+                       "description":  "Challenger macro F1 minus champion macro F1. Negative values indicate deterioration.",
+                       "type":  "timeseries",
+                       "datasource":  {
+                                          "type":  "grafana-postgresql-datasource",
+                                          "uid":  "atgm-postgres"
+                                      },
+                       "gridPos":  {
+                                       "x":  0,
+                                       "y":  9,
+                                       "w":  12,
+                                       "h":  9
+                                   },
+                       "fieldConfig":  {
+                                           "defaults":  {
+                                                            "color":  {
+                                                                          "mode":  "palette-classic"
+                                                                      },
+                                                            "custom":  {
+                                                                           "drawStyle":  "line",
+                                                                           "lineWidth":  2,
+                                                                           "showPoints":  "always",
+                                                                           "spanNulls":  false
+                                                                       },
+                                                            "unit":  "percentunit",
+                                                            "min":  -1,
+                                                            "max":  1
+                                                        },
+                                           "overrides":  [
+
+                                                         ]
+                                       },
+                       "options":  {
+                                       "legend":  {
+                                                      "displayMode":  "list",
+                                                      "placement":  "bottom",
+                                                      "showLegend":  true
+                                                  },
+                                       "tooltip":  {
+                                                       "mode":  "multi"
+                                                   }
+                                   },
+                       "targets":  [
+                                       {
+                                           "refId":  "A",
+                                           "datasource":  {
+                                                              "type":  "grafana-postgresql-datasource",
+                                                              "uid":  "atgm-postgres"
+                                                          },
+                                           "editorMode":  "code",
+                                           "rawQuery":  true,
+                                           "format":  "time_series",
+                                           "rawSql":  "SELECT occurred_at AS time, (data-\u003e\u0027metrics\u0027-\u003e\u003e\u0027challenger_macro_f1\u0027)::float - (data-\u003e\u0027metrics\u0027-\u003e\u003e\u0027champion_macro_f1\u0027)::float AS improvement FROM other_events WHERE event_type = \u0027model.evaluated\u0027 AND data-\u003e\u003e\u0027detector\u0027 = \u0027b4\u0027 AND $__timeFilter(occurred_at) ORDER BY 1"
+                                       }
+                                   ]
+                   },
+                   {
+                       "id":  4,
+                       "title":  "Scheduled retraining outcomes",
+                       "description":  "Per-job exit status; success does not imply promotion or model quality.",
+                       "type":  "table",
+                       "datasource":  {
+                                          "type":  "grafana-postgresql-datasource",
+                                          "uid":  "atgm-postgres"
+                                      },
+                       "gridPos":  {
+                                       "x":  0,
+                                       "y":  18,
+                                       "w":  24,
+                                       "h":  9
+                                   },
+                       "fieldConfig":  {
+                                           "defaults":  {
+
+                                                        },
+                                           "overrides":  [
+
+                                                         ]
+                                       },
+                       "options":  {
+                                       "showHeader":  true
+                                   },
+                       "targets":  [
+                                       {
+                                           "refId":  "A",
+                                           "datasource":  {
+                                                              "type":  "grafana-postgresql-datasource",
+                                                              "uid":  "atgm-postgres"
+                                                          },
+                                           "editorMode":  "code",
+                                           "rawQuery":  true,
+                                           "format":  "table",
+                                           "rawSql":  "SELECT occurred_at AS time, data-\u003e\u003e\u0027job\u0027 AS job, data-\u003e\u003e\u0027status\u0027 AS status, (data-\u003e\u003e\u0027exit_code\u0027)::int AS exit_code FROM other_events WHERE event_type = \u0027retraining.completed\u0027 AND data-\u003e\u003e\u0027detector\u0027 = \u0027b4\u0027 AND $__timeFilter(occurred_at) ORDER BY occurred_at DESC"
+                                       }
+                                   ]
+                   }
+               ]
 }

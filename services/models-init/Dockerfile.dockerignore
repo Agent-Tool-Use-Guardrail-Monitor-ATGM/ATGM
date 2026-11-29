@@ -1,0 +1,10 @@
+# Built from the repository root: send only what the image needs
+*
+!services/batch-processing/b1-binary-classifier
+!services/batch-processing/b2-violation-type-classifier
+!services/batch-processing/b3-markov-chain
+!services/models-init/init_models.py
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/tests
