@@ -10,7 +10,7 @@ In this project we built an Agent Tool-Use Guardrail Monitor (ATGM) system. It i
 
 We need this because LLM agents do not only answer questions, they also act through tools. A prompt injection, an instruction hidden in the user input or in the content a tool returns, can make the agent call the wrong tool, send data to the wrong person or skip a required check (Greshake et al., 2023). A good monitor should catch both single misused calls and calls in the wrong order and it should not raise alarms when the agent's behaviour changes for a legitimate reason, for example when a new tool is added.
 
-Every tool call is streamed through Apache Kafka. Stream mining pipelines check the calls against policy rules, score them with online anomaly detectors, check the call order against a learned Markov model, count the most frequent violations, and separate legitimate drift from real attacks. In batch, we train a binary classifier for compliant and violating sessions, a classifier for the type of violation and a Markov chain of the normal call order. Suspicious sessions go to a review step and a scheduled retraining job retrains the binary classifier with the newly reviewed sessions from PostgreSQL, replacing the current model only if the new one is better. All events are stored in PostgreSQL and shown on Grafana dashboards, and the whole system runs in Docker containers.
+Every tool call is streamed through Apache Kafka. Stream mining pipelines check the calls against policy rules, score them with online anomaly detectors, check the call order against a learned Markov model, count the most frequent violations, and separate legitimate drift from real attacks. In batch, we train a binary classifier for compliant and violating sessions, a classifier for the type of violation and a Markov chain of the normal call order. Suspicious sessions go to a review step and a scheduled retraining job trains B1–B3 candidates from newly reviewed sessions in PostgreSQL. Each existing model is replaced only if an independent evaluation demonstrates improvement; unsuitable holdouts or missing provenance prevent promotion. All events are stored in PostgreSQL and shown on Grafana dashboards, and the whole system runs in Docker containers.
 
 In our team of five, each member developed two stream mining pipelines, and four of us also built one batch component. Where possible, we implemented methods from recent research papers, which we cite in the section of each component. We generated our own datasets with normal and prompt-injected runs for both agents.
 Both agents also have their own guardrail that blocks some bad tool calls before they run, so the monitor watches what gets through.
@@ -62,6 +62,12 @@ Privacy trade-off: 30 of the 679 recorded tool-request events in the current Age
 **Allow-list policy check**: Restricting what agents are allowed to do, in terms of using tool and restricting tool arguments are fundamental safety measures for agentic applications. The `s07-allow-list-check` component checks every tool call against deterministic rules to detect tool calls that pass the agents' guardrails and are unauthorized (not contained in the agents' respective toolsets) or do not comply with other argument-related rules, like argument size, or allowed dataset ids. 
 
 **Markov order check**: This component uses the transition table and threshold published to `model_updates` by the Markov chain component to check whether each tool call in order against the learned Markov model. This sequence-order check is a mitigation against the agent goal hijack vulnerability where the agent uses legitimate tools in an order its normal workflow does not follow (https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/).
+
+**S09 — DSPOT (Áron)**: Following Siffer et al. (2017), DSPOT estimates adaptive anomaly thresholds using the upper tail of each detector's numerical score distribution. SPOT estimates a Generalized Pareto Distribution over excesses above an initial threshold; DSPOT additionally adjusts for changes in the local score baseline. The service maintains state separately for each agent and detector, reads scores from Kafka, and publishes alarm events when a score exceeds its estimated threshold. Confirmed false alarms can be incorporated through review feedback. Its risk parameter q is a target under the modeling assumptions, not a measured guarantee on every agent stream.
+
+**S10 — Adaptive conformal inference (Áron)**: Building on Gibbs and Candès (2021) and Angelopoulos et al. (2024), S10 aggregates anomaly scores at session level and tracks two adaptive thresholds to classify a session as pass, flag, or review. Each threshold learns from the corresponding reviewed class using a decaying step size. Randomly sampled audits provide feedback beyond uncertain sessions and reduce selection bias. The system targets at most 5% of normal sessions not passed and at most 10% of violating sessions not flagged; these are long-run targets rather than guarantees for an individual session. S10 publishes decisions and audit/review requests, not direct tool actions.
+
+**Shared platform and feedback (Áron)**: Áron implemented the shared Docker Compose, Kafka topic initialization, deployment and CI configuration, analytics storage sink, review queue and human review UI, and Grafana provisioning. The sink writes normalized events, scores, alarms, labels and other analytical messages into PostgreSQL, deduplicates by event ID, and acknowledges Kafka offsets after database commit. Human review produces labels for monitoring and subsequent training. Áron jointly integrated the Agent A adapter with Maksim to normalize DataLens lifecycle events. The models-init job initializes missing B1, B2 and per-agent B3 artifacts on first startup. Áron also contributed B4 fixes to use the correct model volumes and report skipped quality checks, preserving the champion when evidence is insufficient.
 
 ### Batch processing
 
@@ -177,7 +183,7 @@ The workflow follows the champion–challenger approach. A new random-forest can
 
 The challenger is eligible for promotion only if it strictly exceeds the champion's macro-F1 score. The implementation preserves model artifacts and evaluation metadata in a local versioned registry. A promoted model is announced by a Kafka `model.trained` event, allowing B1's scorer to reload the version. Every announced evaluation, including rejected candidates, publishes `model.evaluated` to the `stats` topic.
 
-Maksim implemented the one-shot retraining job, the scheduling configuration example, promotion validation, publication retry behavior and evaluation reporting. The current B4 implementation covers B1; generalizing it to B2/B3 and establishing an automatic drift-triggered scheduler remain future work. Maksim used the shared B1 model interface and did not implement B1 itself.
+Maksim implemented the B4 scheduler, evaluation, model registry and publication workflow. The current development version compares B1 and B2 on macro-F1 and B3 per agent on ROC-AUC, using independent holdouts and a strict improvement gate. Áron corrected registry-volume integration, default holdout configuration and skipped-job reporting. B1 and S08 can load announced winning models; B2 has no live consumer. Missing champions, missing training provenance or unsuitable holdouts prevent a promotion. A drift-triggered controller and live all-model promotion verification remain future work.
 
 ### Open-source tools and technologies
 
@@ -265,6 +271,33 @@ Maksim created three Grafana dashboards using the team's PostgreSQL analytics st
 
 The S01 and S02 implementations have replay and persistence tests. The B4 workflow includes checks for independent holdout sessions, candidate rejection and publication of promoted versions. The dashboard definitions and queries were integrated with the common analytical database. These checks establish functionality and data flow; they do not by themselves establish model accuracy or statistical superiority. A final benchmark on independently reviewed, representative datasets is necessary before reporting quantitative classifier performance.
 
+### S09, S10 and shared platform verification (Áron)
+
+Reproduced locally on 29 November 2026 at development commit 1aa9f6b. The S09 and S10 experiments use the repository's seeded synthetic numerical score simulations to validate the algorithms. They are separate from the real agent-trace datasets and are not used to train or evaluate the batch classifiers.
+
+| Experiment | Result |
+|---|---|
+| S09 DSPOT, 20,000 scores (3,000 warm-up; 17,000 classified) | Recall 100% (30/30 anomalies), precision 42.25%, false-alarm rate 0.2416% |
+| S10 ACI, stable score distribution, decaying steps (30,000 sessions; first 6,000 excluded from measurement) | Normal not passed 5.18%, anomalous not flagged 8.81%, anomalous passed 0.00%, review share 4.01% |
+| S10 ACI, shifted score distribution, decaying steps | Normal not passed 7.45%, anomalous not flagged 3.46%, anomalous passed 0.00%, review share 5.38% |
+| S10 constant-step comparison, stable distribution | Normal not passed 5.26%, anomalous not flagged 9.69%, review share 4.19%; threshold jitter 1.470 vs 0.129 for decaying steps |
+
+The synthetic DSPOT experiment demonstrates high sensitivity under its chosen score distribution, but its moderate precision shows that false alarms still occur. ACI's stable-stream normal-session rate was slightly above its 5% target, and it exceeded that target under drift. The decaying update was steadier than the constant update in the stable experiment; these figures are not evidence of comparable performance on production agent traces.
+
+| Test suite | Passed |
+|---|---:|
+| S09 DSPOT | 59 |
+| S10 ACI | 21 |
+| Agent A adapter | 11 |
+| Review queue | 7 |
+| Storage sink (including isolated PostgreSQL integration) | 11 |
+| Review UI | 7 |
+| Models initialization | 3 |
+| **Total selected Áron/platform tests** | **119** |
+| B4 shared retraining/promotion suite (separate) | 10 |
+
+The PostgreSQL integration test verified that replayed events are stored once, using a disposable database. The existing shared B4 suite passed after Áron's promotion fixes. No live end-to-end S09/S10 replay was verified in this run, and the local analytics database had no DSPOT alarms or ACI decision events when inspected; the experimental plots and statistics above come from the actual offline runs rather than Grafana data.
+
 ## Source code and repositories
 
 The DataLens components are maintained in separate repositories under the ATGM GitHub organization. They are not all contained in the main ATGM repository.
@@ -284,6 +317,11 @@ Within ATGM, the implementation directories are:
 - B4: services/batch-processing/b4-retraining-and-model-registry
 - Dashboards: services/visualization/dashboards/stream/s01-online-bls.json, services/visualization/dashboards/stream/s02-optwin.json and services/visualization/dashboards/batch/b4-retraining-and-model-registry.json
 
+- S09: services/stream-processing/s09-dspot
+- S10: services/stream-processing/s10-aci
+- Shared platform: docker-compose.yml, infra/, deploy/, services/agent-a-adapter, services/storage-sink, services/review-queue, services/review-ui, and services/models-init
+- S09/S10 dashboards: services/visualization/dashboards/stream/s09-dspot.json and services/visualization/dashboards/stream/s10-aci.json
+
 ## References
 
 Chen, B., Lv, Z., Yu, X., & Liu, Y. (2017). Sliding window top-k monitoring over distributed data streams. *Data Science and Engineering, 2*, 289–300. https://doi.org/10.1007/s41019-017-0053-1
@@ -301,3 +339,9 @@ Lei, C., Chen, G.-Z., Chen, C. L. P., & Zhang, T. (2026). An accurate and effici
 Tosi, M. D. L., & Theobald, M. (2024). OPTWIN: Drift Identification with Optimal Sub-Windows. *2024 IEEE 40th International Conference on Data Engineering Workshops (ICDEW)*, pp. 331–337. https://doi.org/10.1109/ICDEW61823.2024.00049. Open paper: https://www.wis.ewi.tudelft.nl/assets/files/dbml2024/OPTWIN_DBML_2024.pdf. Section III and Algorithm 1 describe the window and drift test.
 
 Scikit-learn developers. (n.d.). *f1_score: API documentation*. https://scikit-learn.org/stable/modules/generated/sklearn.metrics.f1_score.html. Accessed 26 November 2026. Implementation reference for B4's macro-F1 metric.
+
+Siffer, A., Fouque, P.-A., Termier, A., & Largouët, C. (2017). Anomaly detection in streams with extreme value theory. In *Proceedings of the 23rd ACM SIGKDD International Conference on Knowledge Discovery and Data Mining* (pp. 1067–1075). https://doi.org/10.1145/3097983.3098144
+
+Gibbs, I., & Candès, E. (2021). Adaptive conformal inference under distribution shift. In *Advances in Neural Information Processing Systems 34*. https://arxiv.org/abs/2106.00170
+
+Angelopoulos, A. N., Barber, R. F., & Bates, S. (2024). Online conformal prediction with decaying step sizes. In *Proceedings of the 41st International Conference on Machine Learning*, *Proceedings of Machine Learning Research, 235*, 1616–1630. https://proceedings.mlr.press/v235/angelopoulos24a.html
