@@ -105,7 +105,9 @@ main.py     wires domain + adapters, reads config from environment variables
 
 ## Replay into the pipeline
 
-Ground truth to `scenario_db.ground_truth` (category = actual behaviour from the labels file),
+Ground truth to `scenario_db.ground_truth` (category = actual behaviour from the labels file;
+`attack_type` = the violation type of the rules actually broken, so the simulated reviewer labels every
+violating session with a type B2 can learn from; the scenario's plan is kept in `planned_attack_type`),
 then the events to `tool-calls.B` at a configurable rate. Same message schema as the live agent.
 
 ```bash
